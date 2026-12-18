@@ -1,0 +1,31 @@
+# Environnement & Secrets
+.env
+.venv/
+venv/
+env/
+
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.coverage
+htmlcov/
+
+# Données locales & Lakehouse (garder uniquement les .gitkeep)
+lakehouse/bronze/*
+!lakehouse/bronze/.gitkeep
+lakehouse/silver/*
+!lakehouse/silver/.gitkeep
+lakehouse/checkpoints/*
+!lakehouse/checkpoints/.gitkeep
+data/raw/*
+!data/raw/.gitkeep
+
+# Spark / Logs / OS
+spark-warehouse/
+metastore_db/
+derby.log
+*.log
+.DS_Store
+Thumbs.db

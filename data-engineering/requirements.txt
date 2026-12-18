@@ -1,0 +1,15 @@
+# === Core Python & Validation ===
+pydantic==2.10.4
+python-dotenv==1.0.1
+requests==2.32.3
+
+# === Apache Kafka Client (évite le conflit de nom avec le dossier local `kafka/`) ===
+confluent-kafka==2.6.1
+
+# === Apache Spark & Delta Lake (versions compatibles Java 17 / Scala 2.12) ===
+pyspark==3.5.3
+delta-spark==3.2.1
+
+# === Tests & Qualité ===
+pytest==8.3.4
+pytest-cov==6.0.0

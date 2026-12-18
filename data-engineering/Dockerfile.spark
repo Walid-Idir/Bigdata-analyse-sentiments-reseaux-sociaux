@@ -1,0 +1,23 @@
+FROM apache/spark:3.5.3-java17-python3
+
+USER root
+
+WORKDIR /app
+
+# Installation des dépendances Python nécessaires pour Spark + Delta Lake + Tests
+RUN pip install --no-cache-dir \
+    pyspark==3.5.3 \
+    delta-spark==3.2.1 \
+    confluent-kafka==2.6.1 \
+    pydantic==2.10.4 \
+    python-dotenv==1.0.1 \
+    requests==2.32.3 \
+    pytest==8.3.4
+
+# Préparation des répertoires de cache Ivy et Lakehouse avec les bons droits
+RUN mkdir -p /tmp/.ivy2 /app/lakehouse/bronze /app/lakehouse/silver /app/lakehouse/checkpoints \
+    && chmod -R 777 /tmp/.ivy2 /app/lakehouse
+
+ENV PYTHONPATH=/app
+ENV PYSPARK_PYTHON=python3
+ENV PYSPARK_DRIVER_PYTHON=python3
