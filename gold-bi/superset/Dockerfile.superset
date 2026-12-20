@@ -1,0 +1,8 @@
+FROM apache/superset:4.1.1
+
+USER root
+
+# Driver PostgreSQL requis pour les métadonnées Superset et le Data Mart analytics
+RUN pip install --no-cache-dir psycopg2-binary==2.9.10
+
+USER superset

@@ -1,0 +1,12 @@
+FROM python:3.12-slim
+
+WORKDIR /mlflow
+
+RUN pip install --no-cache-dir \
+    mlflow==2.19.0 \
+    SQLAlchemy==2.0.36 \
+    psycopg2-binary==2.9.10
+
+RUN mkdir -p /mlflow/artifacts && chmod -R 777 /mlflow/artifacts
+
+EXPOSE 5000

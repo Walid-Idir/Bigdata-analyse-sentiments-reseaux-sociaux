@@ -1,0 +1,12 @@
+# Dépendances Module Gold / BI / MLOps / Monitoring (Membre 3)
+python-dotenv==1.0.1
+pandas==2.2.3
+numpy==1.26.4
+SQLAlchemy==2.0.36
+psycopg2-binary==2.9.10
+prometheus-client==0.21.1
+PyYAML==6.0.2
+requests==2.32.3
+mlflow==2.19.0
+pytest==8.3.4
+pytest-cov==6.0.0

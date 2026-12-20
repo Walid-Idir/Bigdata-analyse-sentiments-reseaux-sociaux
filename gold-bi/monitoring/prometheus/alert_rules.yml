@@ -1,0 +1,63 @@
+groups:
+  - name: sentiment_platform_alerts
+    interval: 30s
+    rules:
+      - alert: CriticalNegativeSentimentAnomaly
+        expr: sentiment_anomalies_active{severity="critical"} > 0
+        for: 1m
+        labels:
+          severity: critical
+          team: bi-monitoring
+        annotations:
+          summary: "Pic critique de sentiments négatifs détecté"
+          description: "{{ $value }} fenêtre(s) présentent une anomalie critique (Z-score >= 2.5)."
+
+      - alert: WarningNegativeSentimentAnomaly
+        expr: sentiment_anomalies_active{severity="warning"} > 0
+        for: 2m
+        labels:
+          severity: warning
+          team: bi-monitoring
+        annotations:
+          summary: "Anomalie modérée de sentiments négatifs détectée"
+          description: "{{ $value }} fenêtre(s) présentent un pic inhabituel de commentaires négatifs."
+
+      - alert: HighNegativeSentimentRatioBySource
+        expr: sentiment_negative_ratio > 0.45
+        for: 5m
+        labels:
+          severity: warning
+          team: bi-monitoring
+        annotations:
+          summary: "Ratio négatif élevé sur la source {{ $labels.source }}"
+          description: "La source {{ $labels.source }} dépasse 45% de sentiments négatifs (valeur: {{ $value }})."
+
+      - alert: HighDataQuarantineRatio
+        expr: sentiment_pipeline_quarantine_ratio > 0.20
+        for: 5m
+        labels:
+          severity: warning
+          team: data-engineering
+        annotations:
+          summary: "Taux de mise en quarantaine Silver élevé"
+          description: "Le taux de rejet Bronze -> Silver dépasse 20% (valeur: {{ $value }})."
+
+      - alert: GoldPipelineDegraded
+        expr: sentiment_pipeline_status_code >= 2
+        for: 2m
+        labels:
+          severity: critical
+          team: bi-monitoring
+        annotations:
+          summary: "Statut global du pipeline Gold dégradé"
+          description: "Le pipeline indique un état dégradé (code {{ $value }})."
+
+      - alert: GoldMetricsExporterDown
+        expr: up{job="gold_sentiment_metrics"} == 0
+        for: 2m
+        labels:
+          severity: critical
+          team: infra
+        annotations:
+          summary: "Exportateur Prometheus Gold indisponible"
+          description: "Impossible de scraper gold-metrics-exporter:9108 depuis 2 minutes."

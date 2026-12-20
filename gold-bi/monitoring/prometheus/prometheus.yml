@@ -1,0 +1,22 @@
+global:
+  scrape_interval: 15s
+  evaluation_interval: 15s
+  external_labels:
+    platform: sentiment-big-data
+    module: membre3-gold-bi
+
+rule_files:
+  - /etc/prometheus/alert_rules.yml
+
+scrape_configs:
+  - job_name: prometheus
+    static_configs:
+      - targets: ["localhost:9090"]
+
+  - job_name: gold_sentiment_metrics
+    scrape_interval: 15s
+    static_configs:
+      - targets: ["gold-metrics-exporter:9108"]
+        labels:
+          layer: gold
+          service: sentiment-analytics
