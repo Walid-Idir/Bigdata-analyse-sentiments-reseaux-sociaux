@@ -1,0 +1,25 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+.pytest_cache/
+.coverage
+htmlcov/
+
+# Secrets & local env
+.env
+
+# Lakehouse outputs & runtime artifacts
+lakehouse/gold/*
+!lakehouse/gold/.gitkeep
+monitoring/snapshots/*
+!monitoring/snapshots/.gitkeep
+mlruns/
+mlartifacts/
+airflow/logs/
+airflow/plugins/
+*.db
+*.sqlite
+*.log

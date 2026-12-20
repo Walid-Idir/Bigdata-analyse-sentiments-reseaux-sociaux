@@ -1,0 +1,26 @@
+FROM de-spark:3.5.3-delta3.2.1
+
+USER root
+
+WORKDIR /gold
+
+# Dépendances Gold / Warehouse PostgreSQL / Prometheus / MLflow client
+RUN pip install --no-cache-dir \
+    numpy==1.26.4 \
+    pandas==2.2.3 \
+    SQLAlchemy==2.0.36 \
+    psycopg2-binary==2.9.10 \
+    prometheus-client==0.21.1 \
+    PyYAML==6.0.2 \
+    requests==2.32.3 \
+    mlflow==2.19.0 \
+    python-dotenv==1.0.1 \
+    pytest==8.3.4
+
+# Préparation des répertoires de travail et cache Ivy
+RUN mkdir -p /tmp/.ivy2 /gold/lakehouse/gold /gold/monitoring/snapshots \
+    && chmod -R 777 /tmp/.ivy2 /gold/lakehouse /gold/monitoring/snapshots
+
+ENV PYTHONPATH=/gold
+ENV PYSPARK_PYTHON=python3
+ENV PYSPARK_DRIVER_PYTHON=python3

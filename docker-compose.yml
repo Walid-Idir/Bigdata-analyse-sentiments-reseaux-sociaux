@@ -1,15 +1,20 @@
 # ==============================================================================
-# Plateforme Big Data d'Analyse des Sentiments — Stack Unifiée (Membre 1 + Membre 2)
+# Plateforme Big Data d'Analyse des Sentiments — Stack Unifiée (Membres 1 + 2 + 3)
 #
-# Lance en un seul projet :
+# Assemble dans un seul réseau Docker :
 #   - Partie 1 (Data Engineering) : Kafka + Spark Master + Spark Worker -> Bronze/Silver
-#   - Partie 2 (Machine Learning) : Conteneur Spark MLlib branché directement sur Silver
+#   - Partie 2 (Machine Learning) : Conteneur Spark MLlib branché sur Silver + MLflow
+#   - Partie 3 (Gold / BI / Ops)  : PostgreSQL Analytics, Gold Spark Runner, MLflow,
+#                                   Apache Airflow, Apache Superset, Prometheus, Grafana
 #
-# Note : `data-engineering/docker-compose.yml` reste intact pour le travail indépendant
-# du Membre 1. Ce fichier racine assemble les deux modules sans conflit Git.
+# Les fichiers `data-engineering/docker-compose.yml` et `gold-bi/docker-compose.yml`
+# restent intacts pour un usage autonome par chaque membre.
 # ==============================================================================
 
 services:
+  # ----------------------------------------------------------------------------
+  # PARTIE 1 — DATA ENGINEERING (Membre 1)
+  # ----------------------------------------------------------------------------
   kafka:
     image: apache/kafka:3.9.0
     container_name: de-kafka
@@ -107,6 +112,9 @@ services:
     networks:
       - sentiment-net
 
+  # ----------------------------------------------------------------------------
+  # PARTIE 2 — MACHINE LEARNING / NLP (Membre 2)
+  # ----------------------------------------------------------------------------
   ml-runner:
     build:
       context: ./machine-learning
@@ -121,8 +129,8 @@ services:
     environment:
       PYTHONPATH: /ml
       SPARK_EXECUTION_MASTER: local[2]
-      MLFLOW_ENABLED: "false"
-      # Branchement direct sur la couche Silver produite par le Membre 1
+      MLFLOW_ENABLED: "true"
+      MLFLOW_TRACKING_URI: http://mlflow:5000
       SILVER_INPUT_PATH: /data-engineering/lakehouse/silver/social_posts
       SCORED_OUTPUT_PATH: /ml/lakehouse/ml/social_posts_scored
       TRENDS_OUTPUT_PATH: /ml/lakehouse/ml/trending_keywords
@@ -139,11 +147,302 @@ services:
     networks:
       - sentiment-net
 
+  # ----------------------------------------------------------------------------
+  # PARTIE 3 — GOLD / BI / ORCHESTRATION / MLOPS / MONITORING (Membre 3)
+  # ----------------------------------------------------------------------------
+  postgres-bi:
+    image: postgres:16-alpine
+    container_name: bi-postgres
+    hostname: postgres-bi
+    ports:
+      - "${POSTGRES_PORT:-5433}:5432"
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-sentiment_admin}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-sentiment_pass}
+      POSTGRES_DB: ${POSTGRES_ANALYTICS_DB:-sentiment_analytics}
+    volumes:
+      - pg-bi-data:/var/lib/postgresql/data
+      - ./gold-bi/warehouse/init_warehouse.sql:/docker-entrypoint-initdb.d/01_init_warehouse.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-sentiment_admin} -d ${POSTGRES_ANALYTICS_DB:-sentiment_analytics}"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    networks:
+      - sentiment-net
+
+  gold-runner:
+    build:
+      context: ./gold-bi
+      dockerfile: Dockerfile.gold
+    image: de-spark-gold:3.5.3-delta3.2.1
+    container_name: gold-bi-runner
+    hostname: gold-runner
+    command: ["sleep", "infinity"]
+    env_file:
+      - path: ./gold-bi/.env
+        required: false
+    environment:
+      PYTHONPATH: /gold
+      SPARK_EXECUTION_MASTER: local[2]
+      SILVER_INPUT_PATH: /data-engineering/lakehouse/silver/social_posts
+      QUARANTINE_INPUT_PATH: /data-engineering/lakehouse/silver/social_posts_quarantine
+      SCORED_INPUT_PATH: /machine-learning/lakehouse/ml/social_posts_scored
+      TRENDS_INPUT_PATH: /machine-learning/lakehouse/ml/trending_keywords
+      ANOMALIES_INPUT_PATH: /machine-learning/lakehouse/ml/sentiment_anomalies
+      ML_REPORTS_DIR: /machine-learning/artifacts/reports
+      ML_MODELS_DIR: /machine-learning/artifacts/models
+      GOLD_BASE_PATH: /gold/lakehouse/gold
+      POSTGRES_HOST: postgres-bi
+      POSTGRES_PORT: 5432
+      POSTGRES_USER: ${POSTGRES_USER:-sentiment_admin}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-sentiment_pass}
+      POSTGRES_ANALYTICS_DB: ${POSTGRES_ANALYTICS_DB:-sentiment_analytics}
+      WAREHOUSE_SQLALCHEMY_URI: postgresql+psycopg2://${POSTGRES_USER:-sentiment_admin}:${POSTGRES_PASSWORD:-sentiment_pass}@postgres-bi:5432/${POSTGRES_ANALYTICS_DB:-sentiment_analytics}
+      MLFLOW_TRACKING_URI: http://mlflow:5000
+    volumes:
+      - ./gold-bi:/gold
+      - ./data-engineering/lakehouse:/data-engineering/lakehouse:ro
+      - ./machine-learning/lakehouse:/machine-learning/lakehouse:ro
+      - ./machine-learning/artifacts:/machine-learning/artifacts:ro
+      - spark-ivy-cache:/tmp/.ivy2
+    depends_on:
+      postgres-bi:
+        condition: service_healthy
+      spark-master:
+        condition: service_started
+    networks:
+      - sentiment-net
+
+  mlflow:
+    build:
+      context: ./gold-bi/mlflow_ops
+      dockerfile: Dockerfile.mlflow
+    image: sentiment-mlflow:2.19.0
+    container_name: bi-mlflow
+    hostname: mlflow
+    command: >
+      mlflow server
+      --host 0.0.0.0
+      --port 5000
+      --backend-store-uri postgresql+psycopg2://${POSTGRES_USER:-sentiment_admin}:${POSTGRES_PASSWORD:-sentiment_pass}@postgres-bi:5432/mlflow
+      --default-artifact-root /mlflow/artifacts
+    ports:
+      - "${MLFLOW_PORT:-5000}:5000"
+    volumes:
+      - mlflow-artifacts:/mlflow/artifacts
+    depends_on:
+      postgres-bi:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "python -c \"import urllib.request; urllib.request.urlopen('http://localhost:5000/health')\""]
+      interval: 15s
+      timeout: 5s
+      retries: 10
+    networks:
+      - sentiment-net
+
+  airflow-init:
+    build:
+      context: ./gold-bi/airflow
+      dockerfile: Dockerfile.airflow
+    image: sentiment-airflow:2.10.4
+    container_name: bi-airflow-init
+    environment:
+      AIRFLOW__CORE__EXECUTOR: LocalExecutor
+      AIRFLOW__DATABASE__SQL_ALCHEMY_CONN: postgresql+psycopg2://${POSTGRES_USER:-sentiment_admin}:${POSTGRES_PASSWORD:-sentiment_pass}@postgres-bi:5432/airflow
+      AIRFLOW__CORE__FERNET_KEY: ${AIRFLOW_FERNET_KEY:-46BKJoQYlPPOexq0OhDZnIlNepKFf87WFwLbfzqDDho=}
+      AIRFLOW__CORE__LOAD_EXAMPLES: "false"
+    command: >
+      bash -c "airflow db migrate &&
+      airflow users create
+      --username ${AIRFLOW_ADMIN_USER:-admin}
+      --password ${AIRFLOW_ADMIN_PASSWORD:-admin}
+      --firstname Admin
+      --lastname BI
+      --role Admin
+      --email admin@sentiment-platform.local || true"
+    depends_on:
+      postgres-bi:
+        condition: service_healthy
+    networks:
+      - sentiment-net
+
+  airflow-webserver:
+    image: sentiment-airflow:2.10.4
+    container_name: bi-airflow-webserver
+    hostname: airflow-webserver
+    command: webserver
+    ports:
+      - "${AIRFLOW_WEB_PORT:-8085}:8080"
+    environment:
+      AIRFLOW__CORE__EXECUTOR: LocalExecutor
+      AIRFLOW__DATABASE__SQL_ALCHEMY_CONN: postgresql+psycopg2://${POSTGRES_USER:-sentiment_admin}:${POSTGRES_PASSWORD:-sentiment_pass}@postgres-bi:5432/airflow
+      AIRFLOW__CORE__FERNET_KEY: ${AIRFLOW_FERNET_KEY:-46BKJoQYlPPOexq0OhDZnIlNepKFf87WFwLbfzqDDho=}
+      AIRFLOW__CORE__LOAD_EXAMPLES: "false"
+      AIRFLOW__WEBSERVER__SECRET_KEY: ${SUPERSET_SECRET_KEY:-airflow-sentiment-secret-key}
+    volumes:
+      - ./gold-bi/airflow/dags:/opt/airflow/dags:ro
+      - /var/run/docker.sock:/var/run/docker.sock
+    depends_on:
+      airflow-init:
+        condition: service_completed_successfully
+    networks:
+      - sentiment-net
+
+  airflow-scheduler:
+    image: sentiment-airflow:2.10.4
+    container_name: bi-airflow-scheduler
+    hostname: airflow-scheduler
+    command: scheduler
+    user: "0:0"
+    environment:
+      AIRFLOW__CORE__EXECUTOR: LocalExecutor
+      AIRFLOW__DATABASE__SQL_ALCHEMY_CONN: postgresql+psycopg2://${POSTGRES_USER:-sentiment_admin}:${POSTGRES_PASSWORD:-sentiment_pass}@postgres-bi:5432/airflow
+      AIRFLOW__CORE__FERNET_KEY: ${AIRFLOW_FERNET_KEY:-46BKJoQYlPPOexq0OhDZnIlNepKFf87WFwLbfzqDDho=}
+      AIRFLOW__CORE__LOAD_EXAMPLES: "false"
+    volumes:
+      - ./gold-bi/airflow/dags:/opt/airflow/dags:ro
+      - /var/run/docker.sock:/var/run/docker.sock
+    depends_on:
+      airflow-init:
+        condition: service_completed_successfully
+    networks:
+      - sentiment-net
+
+  superset-init:
+    build:
+      context: ./gold-bi/superset
+      dockerfile: Dockerfile.superset
+    image: sentiment-superset:4.1.1
+    container_name: bi-superset-init
+    environment:
+      SUPERSET_CONFIG_PATH: /app/pythonpath/superset_config.py
+      SUPERSET_SECRET_KEY: ${SUPERSET_SECRET_KEY:-change-me-in-production-superset-secret-key}
+      POSTGRES_HOST: postgres-bi
+      POSTGRES_PORT: 5432
+      POSTGRES_USER: ${POSTGRES_USER:-sentiment_admin}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-sentiment_pass}
+      POSTGRES_ANALYTICS_DB: ${POSTGRES_ANALYTICS_DB:-sentiment_analytics}
+      ANALYTICS_SCHEMA: analytics
+    volumes:
+      - ./gold-bi/superset/superset_config.py:/app/pythonpath/superset_config.py:ro
+      - ./gold-bi/superset/bootstrap_superset.py:/app/bootstrap_superset.py:ro
+    command: >
+      bash -c "superset db upgrade &&
+      superset fab create-admin
+      --username ${SUPERSET_ADMIN_USER:-admin}
+      --firstname Admin
+      --lastname BI
+      --email ${SUPERSET_ADMIN_EMAIL:-admin@sentiment-platform.local}
+      --password ${SUPERSET_ADMIN_PASSWORD:-admin} || true &&
+      superset init &&
+      python /app/bootstrap_superset.py"
+    depends_on:
+      postgres-bi:
+        condition: service_healthy
+    networks:
+      - sentiment-net
+
+  superset:
+    image: sentiment-superset:4.1.1
+    container_name: bi-superset
+    hostname: superset
+    ports:
+      - "${SUPERSET_PORT:-8088}:8088"
+    environment:
+      SUPERSET_CONFIG_PATH: /app/pythonpath/superset_config.py
+      SUPERSET_SECRET_KEY: ${SUPERSET_SECRET_KEY:-change-me-in-production-superset-secret-key}
+      POSTGRES_HOST: postgres-bi
+      POSTGRES_PORT: 5432
+      POSTGRES_USER: ${POSTGRES_USER:-sentiment_admin}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-sentiment_pass}
+      POSTGRES_ANALYTICS_DB: ${POSTGRES_ANALYTICS_DB:-sentiment_analytics}
+    volumes:
+      - ./gold-bi/superset/superset_config.py:/app/pythonpath/superset_config.py:ro
+    depends_on:
+      superset-init:
+        condition: service_completed_successfully
+    networks:
+      - sentiment-net
+
+  gold-metrics-exporter:
+    image: de-spark-gold:3.5.3-delta3.2.1
+    container_name: bi-metrics-exporter
+    hostname: gold-metrics-exporter
+    command: ["python3", "-m", "monitoring.metrics_exporter"]
+    ports:
+      - "${METRICS_EXPORTER_PORT:-9108}:9108"
+    environment:
+      PYTHONPATH: /gold
+      METRICS_EXPORTER_PORT: 9108
+      METRICS_REFRESH_INTERVAL_SECONDS: 30
+      POSTGRES_HOST: postgres-bi
+      POSTGRES_PORT: 5432
+      POSTGRES_USER: ${POSTGRES_USER:-sentiment_admin}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-sentiment_pass}
+      POSTGRES_ANALYTICS_DB: ${POSTGRES_ANALYTICS_DB:-sentiment_analytics}
+      WAREHOUSE_SQLALCHEMY_URI: postgresql+psycopg2://${POSTGRES_USER:-sentiment_admin}:${POSTGRES_PASSWORD:-sentiment_pass}@postgres-bi:5432/${POSTGRES_ANALYTICS_DB:-sentiment_analytics}
+      METRICS_SNAPSHOT_PATH: /gold/monitoring/snapshots/gold_metrics_snapshot.json
+    volumes:
+      - ./gold-bi:/gold
+    depends_on:
+      gold-runner:
+        condition: service_started
+      postgres-bi:
+        condition: service_healthy
+    networks:
+      - sentiment-net
+
+  prometheus:
+    image: prom/prometheus:v2.55.1
+    container_name: bi-prometheus
+    hostname: prometheus
+    ports:
+      - "${PROMETHEUS_PORT:-9090}:9090"
+    volumes:
+      - ./gold-bi/monitoring/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ./gold-bi/monitoring/prometheus/alert_rules.yml:/etc/prometheus/alert_rules.yml:ro
+      - prometheus-data:/prometheus
+    command:
+      - "--config.file=/etc/prometheus/prometheus.yml"
+      - "--storage.tsdb.path=/prometheus"
+      - "--web.enable-lifecycle"
+    depends_on:
+      - gold-metrics-exporter
+    networks:
+      - sentiment-net
+
+  grafana:
+    image: grafana/grafana:11.4.0
+    container_name: bi-grafana
+    hostname: grafana
+    ports:
+      - "${GRAFANA_PORT:-3000}:3000"
+    environment:
+      GF_SECURITY_ADMIN_USER: ${GRAFANA_ADMIN_USER:-admin}
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:-admin}
+      GF_USERS_ALLOW_SIGN_UP: "false"
+      POSTGRES_USER: ${POSTGRES_USER:-sentiment_admin}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-sentiment_pass}
+      POSTGRES_ANALYTICS_DB: ${POSTGRES_ANALYTICS_DB:-sentiment_analytics}
+    volumes:
+      - grafana-data:/var/lib/grafana
+      - ./gold-bi/monitoring/grafana/provisioning:/etc/grafana/provisioning:ro
+    depends_on:
+      - prometheus
+      - postgres-bi
+    networks:
+      - sentiment-net
+
 volumes:
   kafka-data:
   spark-ivy-cache:
+  pg-bi-data:
+  mlflow-artifacts:
+  prometheus-data:
+  grafana-data:
 
 networks:
   sentiment-net:
     driver: bridge
-

@@ -1,6 +1,6 @@
 # Plateforme Big Data d'Analyse des Sentiments sur les Réseaux Sociaux
 
-Plateforme décisionnelle **Big Data & Machine Learning** permettant de collecter en continu des publications issues des réseaux sociaux, de les nettoyer dans un **Lakehouse Delta Lake (Bronze / Silver)**, de classifier automatiquement les opinions en **3 sentiments (`negative`, `neutral`, `positive`)**, d'identifier les **tendances** et de détecter les **pics anormaux de commentaires négatifs** pour la prise de décision métier.
+Plateforme décisionnelle **Big Data, Machine Learning & BI** permettant de collecter en continu des publications issues des réseaux sociaux, de les nettoyer dans un **Lakehouse Delta Lake (Bronze / Silver / ML / Gold)**, de classifier automatiquement les opinions en **3 sentiments (`negative`, `neutral`, `positive`)**, d'identifier les **tendances**, de détecter les **pics anormaux de commentaires négatifs**, d'orchestrer le tout avec **Apache Airflow** et de restituer les KPIs via **Apache Superset**, **MLflow**, **Prometheus** et **Grafana**.
 
 ---
 
@@ -10,7 +10,7 @@ Plateforme décisionnelle **Big Data & Machine Learning** permettant de collecte
 |---|---|---|---|
 | **Partie 1 — Data Engineering** | Collecte multi-sources, Kafka (KRaft), Spark Structured Streaming & Batch, Delta Lake **Bronze & Silver**, qualité & DLQ | [`data-engineering/`](data-engineering/) | Implémenté & validé |
 | **Partie 2 — Data Science / ML** | NLP multilingue (FR/EN), Spark MLlib (4 modèles), benchmark Transformers (3 modèles), inférence Silver, tendances & détection d'anomalies | [`machine-learning/`](machine-learning/) | Implémenté & validé |
-| **Partie 3 — BI / Gold & Gouvernance** | Couche Gold, orchestration Airflow, suivi MLflow, dashboards Superset & monitoring Grafana | *(consomme les tables Delta ML)* | Prêt à brancher |
+| **Partie 3 — BI / Gold & Gouvernance** | Couche **Gold** Delta Lake (6 tables), Data Mart PostgreSQL (`analytics`), orchestration **Airflow** (2 DAGs), suivi **MLflow**, dashboards **Superset** (8 graphiques), alertes **Prometheus** & monitoring **Grafana** (10 panneaux) | [`gold-bi/`](gold-bi/) | Implémenté & validé |
 
 ---
 
@@ -38,7 +38,7 @@ flowchart TB
     end
 
     subgraph M2["3. Partie 2 — Machine Learning & NLP (Membre 2 : machine-learning/)"]
-        INF["Inference Spark MLlib V2\n(models/predict.py — Delta MERGE)"]
+        INF["Inference Spark MLlib V2 / mBERT\n(models/predict.py — Delta MERGE)"]
         SC[("Delta Lake ML\nsocial_posts_scored")]
         TR["Analyse des Tendances\n(nlp/trends.py)"]
         TK[("Delta Lake ML\ntrending_keywords")]
@@ -46,9 +46,15 @@ flowchart TB
         SA[("Delta Lake ML\nsentiment_anomalies")]
     end
 
-    subgraph M3["4. Partie 3 — BI & Decision (Membre 3)"]
-        GLD["Couche Gold & Orchestration\n(Airflow + MLflow)"]
-        BI["Dashboards & Alertes\n(Apache Superset + Grafana)"]
+    subgraph M3["4. Partie 3 — Gold, BI, MLOps & Monitoring (Membre 3 : gold-bi/)"]
+        GLD["Agregations PySpark Gold\n(gold/aggregations.py)"]
+        GD[("Delta Lake Gold\n6 tables analytiques")]
+        PG[("PostgreSQL Data Mart\nschema analytics + 3 vues BI")]
+        SUP["Apache Superset (:8088)\nDashboard Executif Gold BI"]
+        EXP["Prometheus Exporter (:9108)\n+ Prometheus Alerting (:9090)"]
+        GRF["Grafana (:3000)\nSupervision & Alertes"]
+        MLF["MLflow Tracking (:5000)\nExperiences & Artefacts"]
+        AF["Apache Airflow (:8085)\nOrchestration E2E & Retraining"]
     end
 
     S1 & S2 & S3 & S4 --> P
@@ -66,7 +72,12 @@ flowchart TB
     SC --> TR --> TK
     SC --> AN --> SA
 
-    SC & TK & SA --> GLD --> BI
+    SC & TK & SA --> GLD --> GD --> PG
+    PG --> SUP
+    PG --> GRF
+    PG --> EXP --> GRF
+    GLD -. "sync_experiments.py" .-> MLF
+    AF -. "Orchestre M1 -> M2 -> M3" .-> M1
 ```
 
 ---
@@ -89,29 +100,34 @@ flowchart LR
 
 ---
 
-## 4. Flux d'exécution bout en bout (`run_project.ps1`)
+## 4. Flux d'exécution bout en bout (`run_project.ps1` & Airflow)
 
 ```mermaid
 sequenceDiagram
     autonumber
-    participant User as Script run_project.ps1
+    participant Orch as run_project.ps1 / Airflow
     participant Kafka as Apache Kafka (KRaft)
     participant SparkM1 as Spark Master (Membre 1)
     participant Silver as Delta Lake Silver
     participant ML as Spark MLlib Runner (Membre 2)
     participant MLOut as Delta Lake ML (Scored / Trends / Anomalies)
+    participant Gold as Gold Runner (Membre 3)
+    participant BI as PostgreSQL / Superset / Grafana / MLflow
 
-    User->>Kafka: Creation idempotente des topics (social_posts, social_posts_dlq)
-    User->>SparkM1: Producer (simulator / csv / reddit / youtube)
+    Orch->>Kafka: Creation idempotente des topics (social_posts, social_posts_dlq)
+    Orch->>SparkM1: Producer (simulator / csv / reddit / youtube)
     SparkM1->>Kafka: Envoi valides -> social_posts | invalides -> social_posts_dlq
-    User->>SparkM1: kafka_to_bronze.py (Structured Streaming availableNow)
+    Orch->>SparkM1: kafka_to_bronze.py (Structured Streaming availableNow)
     Kafka->>SparkM1: Consommation micro-batch avec checkpoints
     SparkM1->>Silver: bronze_to_silver.py (Nettoyage + Delta MERGE post_id)
-    User->>ML: run_ml_pipeline.py --skip-train
+    Orch->>ML: run_ml_pipeline.py
     Silver->>ML: Lecture directe Delta Lake Silver (volume monte read-only)
     ML->>MLOut: Delta MERGE -> social_posts_scored
     ML->>MLOut: Extraction Top 10 -> trending_keywords
     ML->>MLOut: Detection pics negatifs (Z-score) -> sentiment_anomalies
+    Orch->>Gold: run_gold_pipeline.py (6 tables Gold Delta)
+    MLOut->>Gold: Lecture directe Delta Lake ML (volume monte read-only)
+    Gold->>BI: Export PostgreSQL analytics + Sync MLflow + Metriques Prometheus/Grafana
 ```
 
 ---
@@ -123,8 +139,9 @@ sequenceDiagram
 | **Ingestion & Streaming** | Python 3.12, Pydantic 2.10, `confluent-kafka 2.6.1`, Apache Kafka `3.9.0` (KRaft) |
 | **Traitement distribué & Lakehouse** | Apache Spark `3.5.3` (Java 17 / Scala 2.12), Delta Lake `3.2.1` |
 | **NLP & Machine Learning** | Spark MLlib (TF-IDF L2, `LogisticRegression`, `NaiveBayes`, `LinearSVC`, `RandomForest`), HuggingFace `transformers` (`nlptown`, `XLM-RoBERTa`, `DistilBERT`) |
-| **Orchestration & Conteneurs** | Docker Compose unifié (`de-kafka`, `de-spark-master`, `de-spark-worker`, `ml-sentiment-runner`), MLflow (optionnel) |
-| **Tests & Qualité** | Pytest (`test_collector`, `test_producer`, `test_transformations`, `test_preprocessing`, `test_evaluate`, `test_trends_and_anomaly`, `test_spark_ml`) |
+| **Couche Gold, Data Mart & BI** | PySpark Gold (6 tables Delta), PostgreSQL 16 (`analytics` + 3 vues SQL), Apache Superset `4.1.1` (auto-provisionné) |
+| **Orchestration, MLOps & Monitoring** | Apache Airflow `2.10.4` (2 DAGs), MLflow `2.19.0`, Prometheus `v2.55.1` (+ exportateur Python `:9108` & 6 règles d'alerte), Grafana `11.4.0` (dashboard auto-provisionné) |
+| **Tests & Qualité** | Pytest (suites Membre 1, Membre 2 et 17 tests Membre 3 incluant Spark, SQL, Prometheus, MLflow, Airflow DAGs & configs BI) |
 
 ---
 
@@ -155,27 +172,38 @@ Comparaison sur **9 000 avis réels FR/EN équilibrés** (`4 500 FR` + `4 500 EN
 ### Exécution complète en une commande
 
 ```powershell
-# 1. Démarrer la stack unifiée (Kafka + Spark + ML) et exécuter Partie 1 -> Partie 2
+# 1. Démarrer la stack unifiée (Membres 1 + 2 + 3) et exécuter Partie 1 -> Partie 2 -> Partie 3
 .\run_project.ps1 -Source simulator -Count 50
+
+# Option rapide sans les UIs BI/Airflow/Grafana :
+.\run_project.ps1 -Source simulator -Count 50 -SkipBiUI
 
 # 2. Arrêter les conteneurs
 docker compose down
 ```
 
 ### Interfaces Web
-- **Spark Master UI** : http://localhost:8080
-- **Spark Worker UI** : http://localhost:8081
+
+| Service | URL | Identifiants |
+|---|---|---|
+| **Spark Master / Worker UI** | http://localhost:8080 / http://localhost:8081 | — |
+| **MLflow Tracking UI** | http://localhost:5000 | — |
+| **Apache Airflow UI** | http://localhost:8085 | `admin` / `admin` |
+| **Apache Superset BI** | http://localhost:8088 (Dashboard : `/superset/dashboard/sentiment-gold-bi-executive/`) | `admin` / `admin` |
+| **Prometheus** | http://localhost:9090 (Exporter : http://localhost:9108/metrics) | — |
+| **Grafana** | http://localhost:3000 | `admin` / `admin` |
 
 ---
 
-## 8. Contrats de données Delta Lake (vers Membre 3 — Gold / BI)
+## 8. Contrats de données Delta Lake & Data Mart BI
 
-| Table Delta Lake | Producteur | Clé / Partition | Colonnes clés |
+| Table / Couche | Producteur | Clé / Partition | Colonnes clés |
 |---|---|---|---|
 | `data-engineering/lakehouse/silver/social_posts` | Membre 1 | `post_id` / `created_date` | `text`, `language`, `source`, `created_at`, `likes_count`, `comments_count`, `metadata` |
 | `machine-learning/lakehouse/ml/social_posts_scored` | Membre 2 | `post_id` / `created_date` | Colonnes Silver + `sentiment`, `sentiment_polarity` (`-1/0/+1`), `confidence`, `prob_*`, `hashtags`, `model_version` |
 | `machine-learning/lakehouse/ml/trending_keywords` | Membre 2 | `created_date` | `term_type` (`hashtag`/`keyword`/`bigram`), `term`, `mention_count`, `positive/neutral/negative_count`, `avg_sentiment_score`, `rank` |
 | `machine-learning/lakehouse/ml/sentiment_anomalies` | Membre 2 | `window_key` | `total_posts`, `negative_count`, `negative_ratio`, `baseline_mean`, `z_score`, `is_anomaly`, `severity`, `top_negative_terms` |
+| `gold-bi/lakehouse/gold/*` & PostgreSQL `analytics.*` | Membre 3 | `created_date` / `source` / `alert_id` | 6 tables Gold (`gold_sentiment_daily`, `gold_sentiment_hourly`, `gold_source_performance`, `gold_trending_topics`, `gold_anomaly_alerts`, `gold_pipeline_health`) + `fact_social_posts_scored` + 3 vues BI |
 
 ---
 
@@ -183,14 +211,17 @@ docker compose down
 
 ```text
 .
-├── docker-compose.yml          # Stack unifiée (Kafka + Spark Master/Worker + ML Runner)
-├── run_project.ps1             # Orchestrateur bout en bout (Partie 1 -> Partie 2)
+├── docker-compose.yml          # Stack unifiée (Membres 1 + 2 + 3 : Kafka, Spark, ML, Postgres, Gold, MLflow, Airflow, Superset, Prometheus, Grafana)
+├── run_project.ps1             # Orchestrateur bout en bout (Partie 1 -> Partie 2 -> Partie 3)
 ├── README.md                   # Documentation globale (ce fichier)
 ├── data-engineering/           # Module Membre 1 — Data Engineer
 │   └── README.md
-└── machine-learning/           # Module Membre 2 — Data Scientist
+├── machine-learning/           # Module Membre 2 — Data Scientist
+│   └── README.md
+└── gold-bi/                    # Module Membre 3 — Analytics Engineer / BI / MLOps / Monitoring
     └── README.md
 ```
 
 - Documentation complète **Data Engineering** : [`data-engineering/README.md`](data-engineering/README.md)
 - Documentation complète **Machine Learning / NLP** : [`machine-learning/README.md`](machine-learning/README.md)
+- Documentation complète **Gold / BI / Orchestration & Monitoring** : [`gold-bi/README.md`](gold-bi/README.md)
