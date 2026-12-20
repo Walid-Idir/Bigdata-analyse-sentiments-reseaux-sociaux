@@ -1,0 +1,8 @@
+# === Dépendances optionnelles — Bonus Transformer multilingue (XLM-RoBERTa) ===
+# À installer dans un environnement dédié (ex: `.venv-bonus` ou Google Colab)
+# afin de garder l'image Docker Spark MLlib légère.
+transformers==4.47.1
+torch==2.5.1
+sentencepiece==0.2.0
+protobuf==5.29.2
+

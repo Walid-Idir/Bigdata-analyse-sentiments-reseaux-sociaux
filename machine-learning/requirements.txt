@@ -1,0 +1,17 @@
+# === Core Python ===
+python-dotenv==1.0.1
+requests==2.32.3
+pandas==2.2.3
+numpy==1.26.4
+
+# === Apache Spark & Delta Lake (aligné sur Membre 1 : Spark 3.5.3 / Scala 2.12) ===
+pyspark==3.5.3
+delta-spark==3.2.1
+
+# === Tracking ML (optionnel mais recommandé pour Membre 3) ===
+mlflow==2.19.0
+
+# === Tests & Qualité ===
+pytest==8.3.4
+pytest-cov==6.0.0
+

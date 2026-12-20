@@ -1,0 +1,34 @@
+# Environnement & Secrets
+.env
+.venv/
+venv/
+env/
+
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.coverage
+htmlcov/
+
+# Données téléchargées & artefacts générés (garder uniquement les .gitkeep)
+data/training/*
+!data/training/.gitkeep
+artifacts/models/*
+!artifacts/models/.gitkeep
+artifacts/reports/*
+!artifacts/reports/.gitkeep
+lakehouse/ml/*
+!lakehouse/ml/.gitkeep
+mlruns/
+mlflow.db
+
+# Spark / Logs / OS
+spark-warehouse/
+metastore_db/
+derby.log
+*.log
+.DS_Store
+Thumbs.db
+
